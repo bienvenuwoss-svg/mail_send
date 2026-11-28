@@ -5,7 +5,6 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="theme-color" content="#0f172a" />
   <title>MailSenderBot</title>
-  <script src="https://telegram.org/js/telegram-web-app.js"></script>
   <style>
     :root {
       --tg-bg: #0f172a;
@@ -130,6 +129,12 @@
     .maintenance-text { margin:0; color:var(--tg-muted); font-size:clamp(16px,3.9vw,20px); line-height:1.5; font-weight:500; }
     .maintenance-text + .maintenance-text { margin-top:12px; }
     .support-pill { margin-top:18px; display:inline-flex; align-items:center; gap:8px; max-width:100%; padding:11px 14px; border:1px solid rgba(88,183,255,.18); border-radius:999px; background:rgba(42,171,238,.08); color:var(--tg-muted); font-size:clamp(14px,3.5vw,17px); font-weight:650; }
+    .launch-state { margin: 18px 0 0; color: var(--tg-muted); font-size: 14px; line-height: 1.4; }
+    .launch-button { display: block; width: 100%; margin-top: 12px; padding: 13px 15px; border: 1px solid var(--tg-border); border-radius: 14px; background: #216493; color: #fff; font: inherit; font-weight: 700; text-decoration: none; text-align: center; cursor: pointer; }
+    .launch-button[hidden], [hidden] { display: none !important; }
+    .diagnostics { position: relative; z-index: 3; margin-top: 16px; color: var(--tg-muted); font-size: 12px; }
+    .diagnostics pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+    @media (prefers-reduced-motion: reduce) { .screen, .logo-wrap::before { animation: none; } }
     @media (max-width:420px) {
       .app { padding-left:10px; padding-right:10px; }
       .shell { border-radius:24px; padding-top:54px; }
@@ -152,11 +157,13 @@
       <div class="screen is-active" id="welcomeScreen">
         <div class="hero">
           <div class="logo-wrap" aria-label="MailSenderBot">
-            <img class="logo" src="logo.png" alt="MailSenderBot logo" />
+            <img class="logo" src="logo.png" decoding="async" alt="MailSenderBot logo" />
           </div>
           <h1 data-i18n="welcomeTitle">Добро пожаловать!</h1>
           <p class="subtitle" data-i18n="welcomeSubtitle">MailSenderBot — надежный сервис для рассылки Ваших писем.</p>
           <div class="bot-name">@MailSenderBot_bot</div>
+          <p class="launch-state" id="launchState" role="status" aria-live="polite" data-i18n="checking">Проверяем доступность бота…</p>
+          <a class="launch-button" id="launchButton" href="https://t.me/MailSenderBot_bot?start=launch" data-i18n="launchButton" hidden>Открыть бота</a>
           <div class="info-card">
             <ul class="info-list">
               <li class="info-item"><div class="icon">🎧</div><div class="item-title"><span data-i18n="supportLabel">Поддержка:</span> <a href="https://t.me/sup_mail_smp" target="_blank" rel="noopener">@sup_mail_smp</a><span class="item-sub" data-i18n="supportTime">10:00–20:00 МСК</span></div></li>
@@ -171,7 +178,7 @@
       <div class="screen" id="maintenanceScreen">
         <div class="hero">
           <div class="logo-wrap" aria-label="MailSenderBot">
-            <img class="logo" src="logo.png" alt="MailSenderBot logo">
+            <img class="logo" src="logo.png" decoding="async" alt="MailSenderBot logo">
           </div>
           <h1 data-i18n="maintenanceMainTitle">Ведутся технические работы</h1>
           <p class="subtitle" data-i18n="maintenanceSubtitle">Бот временно недоступен.</p>
@@ -186,17 +193,29 @@
           </div>
         </div>
       </div>
+      <details class="diagnostics" id="diagnostics" hidden>
+        <summary>Диагностика / Diagnostics · v2.0</summary>
+        <pre id="diagLog"></pre>
+      </details>
     </section>
   </main>
 
   <script>
     const HEALTH_URL = 'https://170-168-103-232.sslip.io/health.html';
     const BOT_START_URL = 'https://t.me/MailSenderBot_bot?start=launch';
-    const CHECK_TIMEOUT_MS = 1800;
+    const CHECK_TIMEOUT_MS = 3000;
+    const RETRY_DELAY_MS = 350;
+    const WELCOME_MIN_MS = 2500;
+    const CLOSE_DELAY_MS = 1000;
+    const BUILD = '2.0';
 
     const translations = {
       ru: {
+        checking: 'Проверяем доступность бота…',
+        opening: 'Бот доступен. Открываем меню…',
+        manual: 'Бот доступен. Если меню не открылось, нажмите кнопку ниже.',
         welcomeTitle: 'Добро пожаловать!',
+        launchButton: 'Открыть бота',
         welcomeSubtitle: 'MailSenderBot — надежный сервис для рассылки Ваших писем.',
         supportLabel: 'Поддержка:',
         supportTime: '10:00–20:00 МСК',
@@ -210,7 +229,11 @@
         maintenanceText2: 'Спасибо за понимание — скоро всё заработает.'
       },
       en: {
+        checking: 'Checking bot availability…',
+        opening: 'Bot is available. Opening the menu…',
+        manual: 'Bot is available. If the menu did not open, use the button below.',
         welcomeTitle: 'Welcome!',
+        launchButton: 'Open bot',
         welcomeSubtitle: 'MailSenderBot is a reliable service for sending your emails.',
         supportLabel: 'Support:',
         supportTime: '10:00–20:00 MSK',
@@ -256,70 +279,184 @@
       maintenanceScreen.classList.toggle('is-active', mode === 'maintenance');
     }
 
-    function initTelegram() {
-      const tg = window.Telegram?.WebApp;
-      if (!tg) return null;
-      tg.ready();
-      tg.expand();
-      const bg = tg.themeParams?.bg_color;
-      const text = tg.themeParams?.text_color;
-      const button = tg.themeParams?.button_color;
-      if (bg) document.documentElement.style.setProperty('--tg-bg', bg);
-      if (text) document.documentElement.style.setProperty('--tg-text', text);
-      if (button) document.documentElement.style.setProperty('--tg-blue', button);
-      return tg;
+    // Minimal local Telegram bridge, implemented using the documented web events.
+    // https://core.telegram.org/api/web-events
+    // No remote script, no initData access, no tokens, no telemetry.
+    const started = Date.now();
+    const debug = /(?:[?&])debug=1(?:&|$)/.test(window.location.search);
+    const launchState = document.getElementById('launchState');
+    const launchButton = document.getElementById('launchButton');
+    const diagnostics = document.getElementById('diagnostics');
+    const diagLog = document.getElementById('diagLog');
+    const logLines = [];
+    let healthOK = false;
+    let launchPending = false;
+    let autoTimer = null;
+    let readySent = false;
+    let expandSent = false;
+
+    function log(message) {
+      const line = '+' + (Date.now() - started) + ' ms | ' + message;
+      logLines.push(line);
+      diagLog.textContent = logLines.join('\n');
+      try { console.info('[MailSender ' + BUILD + '] ' + line); } catch (e) {}
     }
-
-    async function checkHealthOnce() {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), CHECK_TIMEOUT_MS);
-
+    function setStatus(key) {
+      launchState.setAttribute('data-i18n', key);
+      launchState.textContent = translations[document.documentElement.lang || 'ru'][key];
+    }
+    function sleep(ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); }
+    function params() {
+      try { return new URLSearchParams(window.location.hash.slice(1)); }
+      catch (e) { return {get: function () { return null; }}; }
+    }
+    const launchParams = params();
+    function bridgeType() {
+      if (window.TelegramWebviewProxy && typeof window.TelegramWebviewProxy.postEvent === 'function') return 'native';
+      if (window.external && typeof window.external.notify === 'function') return 'external';
+      if (window.parent !== window && (launchParams.get('tgWebAppVersion') || launchParams.get('tgWebAppPlatform'))) return 'iframe';
+      return 'none';
+    }
+    function postEvent(type, data) {
+      const transport = bridgeType();
+      const payload = data || {};
       try {
-        const response = await fetch(HEALTH_URL + '?t=' + Date.now(), {
-          method: 'GET',
-          cache: 'no-store',
-          signal: controller.signal
-        });
-
-        const text = await response.text();
-        const ok = response.ok && text.trim().toLowerCase() === 'ok';
-
-        setMode(ok ? 'welcome' : 'maintenance');
-        return ok;
-      } catch (error) {
-        setMode('maintenance');
-        return false;
-      } finally {
-        clearTimeout(timer);
-      }
+        if (transport === 'native') window.TelegramWebviewProxy.postEvent(type, JSON.stringify(payload));
+        else if (transport === 'external') window.external.notify(JSON.stringify({eventType: type, eventData: payload}));
+        else if (transport === 'iframe') window.parent.postMessage(JSON.stringify({eventType: type, eventData: payload}), 'https://web.telegram.org');
+        else return false;
+        log(type + ' sent via ' + transport);
+        return true;
+      } catch (e) { log(type + ' failed'); return false; }
     }
-
-    async function boot() {
-      document.querySelectorAll('[data-lang-btn]').forEach((button) => {
-        button.addEventListener('click', () => setLanguage(button.getAttribute('data-lang-btn')));
+    function applyTheme(theme) {
+      if (!theme || typeof theme !== 'object') return;
+      const colors = {bg_color: '--tg-bg', text_color: '--tg-text', button_color: '--tg-blue'};
+      Object.keys(colors).forEach(function (key) {
+        if (/^#[0-9a-f]{6}$/i.test(theme[key] || '')) document.documentElement.style.setProperty(colors[key], theme[key]);
       });
-
-      setLanguage(getInitialLanguage());
-      const tg = initTelegram();
-
-      // Telegram Desktop иногда показывает чёрный экран,
-      // если сразу делать проверку/редирект до полной отрисовки WebView.
-      await new Promise((resolve) => setTimeout(resolve, 1200));
-
-      const ok = await checkHealthOnce();
-
-      if (ok && tg) {
-        setTimeout(() => {
-          window.location.href = BOT_START_URL;
-
-          setTimeout(() => {
-            try { tg.close(); } catch (error) {}
-          }, 1000);
-        }, 2500);
-      }
     }
+    function receiveEvent(type, data) {
+      if (type === 'theme_changed' && data) applyTheme(data.theme_params);
+    }
+    // Different Telegram clients call different receiver aliases.
+    window.Telegram = window.Telegram || {};
+    window.Telegram.WebView = window.Telegram.WebView || {};
+    window.Telegram.WebView.receiveEvent = receiveEvent;
+    window.TelegramGameProxy = window.TelegramGameProxy || {};
+    window.TelegramGameProxy.receiveEvent = receiveEvent;
+    window.TelegramGameProxy_receiveEvent = receiveEvent;
+    window.addEventListener('message', function (event) {
+      if (event.source !== window.parent || event.origin !== 'https://web.telegram.org') return;
+      try {
+        const message = typeof event.data === 'string' ? JSON.parse(event.data) : event.data;
+        if (message) receiveEvent(message.eventType, message.eventData);
+      } catch (e) {}
+    });
+    function initTelegram() {
+      if (!readySent) readySent = postEvent('web_app_ready');
+      if (readySent && !expandSent) expandSent = postEvent('web_app_expand');
+    }
+    try { applyTheme(JSON.parse(launchParams.get('tgWebAppThemeParams') || '{}')); } catch (e) {}
 
-    boot();
+    async function checkHealthOnce(attempt) {
+      let timer;
+      let controller;
+      log('Health check ' + attempt + ' started');
+      try {
+        if (typeof AbortController === 'function') controller = new AbortController();
+        const options = {method: 'GET', cache: 'no-store', credentials: 'omit'};
+        if (controller) options.signal = controller.signal;
+        const request = fetch(HEALTH_URL + '?t=' + Date.now(), options).then(async function (response) {
+          const text = await response.text();
+          const ok = response.ok && text.trim().toLowerCase() === 'ok';
+          return {ok: ok, status: response.status};
+        });
+        const timeout = new Promise(function (_, reject) {
+          timer = setTimeout(function () {
+            reject(new Error('timeout'));
+            if (controller) controller.abort();
+          }, CHECK_TIMEOUT_MS);
+        });
+        const result = await Promise.race([request, timeout]);
+        log('Health check ' + attempt + ': HTTP ' + result.status + ', ' + (result.ok ? 'OK' : 'invalid response'));
+        return result.ok;
+      } catch (error) {
+        log('Health check ' + attempt + ': ' + (error.message === 'timeout' ? 'timeout' : (error.name || 'network error')));
+        return false;
+      } finally { clearTimeout(timer); }
+    }
+    function launchBot(manual) {
+      if (!healthOK || launchPending) return false;
+      if (autoTimer !== null) { clearTimeout(autoTimer); autoTimer = null; }
+      initTelegram();
+      if (bridgeType() === 'none') {
+        log('No Telegram bridge; manual link available');
+        setStatus('manual');
+        diagnostics.hidden = false;
+        return false; // Native anchor remains usable on a normal browser.
+      }
+      const path = BOT_START_URL.slice('https://t.me'.length);
+      if (!postEvent('web_app_open_tg_link', {path_full: path})) {
+        setStatus('manual');
+        diagnostics.hidden = false;
+        return false;
+      }
+      launchPending = true;
+      setStatus('manual');
+      log((manual ? 'Manual' : 'Automatic') + ' launch requested (not confirmed by client)');
+      setTimeout(function () {
+        postEvent('web_app_close');
+        launchPending = false;
+        // If the client ignores closing, keep the manual button available.
+        diagnostics.hidden = false;
+      }, CLOSE_DELAY_MS);
+      return true;
+    }
+    async function boot() {
+      log('Build ' + BUILD + ' | bridge: ' + bridgeType());
+      if (window.performance && typeof performance.getEntriesByType === 'function') {
+        const nav = performance.getEntriesByType('navigation')[0];
+        if (nav) log('HTML response: ' + Math.round(nav.responseEnd) + ' ms from navigation');
+      }
+      if (debug) { diagnostics.hidden = false; diagnostics.open = true; log('Debug mode: automatic launch disabled'); }
+      document.querySelectorAll('[data-lang-btn]').forEach(function (button) {
+        button.addEventListener('click', function () { setLanguage(button.getAttribute('data-lang-btn')); });
+      });
+      setLanguage(getInitialLanguage());
+      launchButton.addEventListener('click', function (event) {
+        if (!healthOK || launchPending) { event.preventDefault(); return; }
+        if (launchBot(true)) event.preventDefault();
+      });
+      // Signal readiness immediately, without waiting for image or health request.
+      initTelegram();
+      if (!readySent) {
+        const retryBridge = setInterval(function () { initTelegram(); if (readySent) clearInterval(retryBridge); }, 100);
+        setTimeout(function () { clearInterval(retryBridge); }, 2000);
+      }
+      healthOK = await checkHealthOnce(1);
+      if (!healthOK) { await sleep(RETRY_DELAY_MS); healthOK = await checkHealthOnce(2); }
+      if (!healthOK) {
+        setMode('maintenance');
+        diagnostics.hidden = false;
+        log('Maintenance: endpoint not verified');
+        return;
+      }
+      setMode('welcome');
+      launchButton.hidden = false;
+      setStatus(debug || bridgeType() === 'none' ? 'manual' : 'opening');
+      if (debug) return;
+      autoTimer = setTimeout(function () {
+        autoTimer = null;
+        launchBot(false);
+      }, Math.max(0, WELCOME_MIN_MS - (Date.now() - started)));
+    }
+    boot().catch(function (error) {
+      log('Unexpected startup error: ' + (error.name || 'Error'));
+      diagnostics.hidden = false;
+      if (healthOK) { setStatus('manual'); launchButton.hidden = false; }
+      else setMode('maintenance');
+    });
   </script>
 </body>
 </html>
